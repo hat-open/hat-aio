@@ -5,6 +5,7 @@ import inspect
 import signal
 import sys
 import typing
+import warnings
 
 
 T = typing.TypeVar('T')
@@ -221,28 +222,10 @@ async def call_on_done(f: Awaitable,
 
 
 def init_asyncio(policy: asyncio.AbstractEventLoopPolicy | None = None):
-    """Initialize asyncio.
+    """DEPRECATED Initialize asyncio."""
 
-    Sets event loop policy (if ``None``, instance of
-    `asyncio.DefaultEventLoopPolicy` is used).
-
-    On Windows, `asyncio.WindowsProactorEventLoopPolicy` is used as default
-    policy.
-
-    """
-
-    def get_default_policy():
-        if sys.platform == 'win32':
-            return asyncio.WindowsProactorEventLoopPolicy()
-
-        # TODO: evaluate usage of uvloop
-        # with contextlib.suppress(ModuleNotFoundError):
-        #     import uvloop
-        #     return uvloop.EventLoopPolicy()
-
-        return asyncio.DefaultEventLoopPolicy()
-
-    asyncio.set_event_loop_policy(policy or get_default_policy())
+    warnings.warn("use run_asyncio loop argument", DeprecationWarning,
+                  stacklevel=2)
 
 
 def run_asyncio(future: Awaitable[T], *,
@@ -284,7 +267,12 @@ def run_asyncio(future: Awaitable[T], *,
     """
     close_loop = loop is None
     if loop is None:
-        loop = asyncio.new_event_loop()
+        if sys.platform == 'win32':
+            loop = asyncio.ProactorEventLoop()
+
+        else:
+            loop = asyncio.SelectorEventLoop()
+
         asyncio.set_event_loop(loop)
 
     task = asyncio.ensure_future(future, loop=loop)
