@@ -1,6 +1,6 @@
 [project]
 name = "hat-aio"
-version = "0.7.15"
+version = "0.7.16"
 description = "Hat async utility library"
 readme = "README.rst"
 requires-python = ">=3.10"
@@ -10,9 +10,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "http://hat-open.com"
+Homepage = "https://hat-open.com"
 Repository = "https://github.com/hat-open/hat-aio.git"
-Documentation = "http://hat-aio.hat-open.com"
+Documentation = "https://hat-aio.hat-open.com"
 
 [dependency-groups]
 run = []

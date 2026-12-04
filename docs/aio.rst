@@ -8,17 +8,17 @@ information on `asyncio` see
 `Python standard library documentation <https://docs.python.org/3/library/asyncio.html>`_.
 
 
-.. _hat-aio-fist:
+.. _hat-aio-first:
 
 `hat.aio.first`
 ---------------
 
 Same as `hat.util.first` where `Iterable` is replaced with `AsyncIterable`::
 
-    async def first(xs: typing.AsyncIterable[T],
-                    fn: typing.Callable[[T], typing.Any] = lambda _: True,
-                    default: typing.Optional[T] = None
-                    ) -> typing.Optional[T]: ...
+    async def first(xs: AsyncIterable[T],
+                    fn: Callable[[T], object] = lambda _: True,
+                    default: T | None = None
+                    ) -> T | None: ...
 
 This coroutine can be used on any kind of async iterable including
 :ref:`hat.aio.Queue <hat-aio-Queue>`::
@@ -40,23 +40,26 @@ This coroutine can be used on any kind of async iterable including
 -----------------------
 
 This coroutine provides enhancement of `asyncio.shield` mechanism.
-`asyncio.shield` provides canceling protection for shielded future but
-interrupts execution of task which awaited for shielded future. By using
-`uncancellable`, future can be shielded from cancellation with addition
-of suspending cancellation of task awaiting shielded future. This cancellation
-is suspended until shielded future is done (if `raise_cancel` is ``True``) or
-is completely ignored (if `raise_cancel` is ``False``). Calling
-`uncancellable` with `raise_cancel` set to ``False`` should be used with extra
-caution because it disrupts usual `asyncio.CancelledError` propagation.
+`asyncio.shield` provides canceling protection for shielded object but
+interrupts execution of task which awaited for shielded object. By using
+`uncancellable`, object is scheduled as task and shielded from cancellation
+with addition of suspending cancellation of task awaiting shielded object.
+This cancellation is suspended until shielded object is done (if
+`raise_cancel` is ``True``) or is completely ignored (if `raise_cancel` is
+``False``). Calling `uncancellable` with `raise_cancel` set to ``False``
+should be used with extra caution because it disrupts usual
+`asyncio.CancelledError` propagation. If `raise_cancel` is ``True`` and the
+object raises exception, this exception is set as the cause of the reraised
+`asyncio.CancelledError`.
 
 ::
 
-    async def uncancellable(f: asyncio.Future,
+    async def uncancellable(obj: Awaitable[T],
                             raise_cancel: bool = True
-                            ) -> typing.Any: ...
+                            ) -> T: ...
 
 Most significant usage of this coroutine is in scenarios where cancellation
-of task should be temporary suspended until internally acquired resources are
+of task should be temporarily suspended until internally acquired resources are
 released::
 
     async def create_resource(): ...
@@ -83,14 +86,23 @@ released::
 `call`, `call_on_cancel` and `call_on_done` provide the same mechanism for
 function and coroutine calling::
 
-    async def call(fn: AsyncCallable, *args, **kwargs) -> typing.Any: ...
+    AsyncCallable = Callable[P, T | Awaitable[T]]
 
-    async def call_on_cancel(fn: AsyncCallable, *args, **kwargs) -> typing.Any: ...
+    async def call(fn: AsyncCallable[P, T],
+                   *args: P.args,
+                   **kwargs: P.kwargs
+                   ) -> T: ...
 
-    async def call_on_done(f: typing.Awaitable,
-                           fn: AsyncCallable,
-                           *args, **kwargs
-                           ) -> typing.Any: ...
+    async def call_on_cancel(fn: AsyncCallable[P, T],
+                             *args: P.args,
+                             **kwargs: P.kwargs
+                             ) -> T: ...
+
+    async def call_on_done(f: Awaitable,
+                           fn: AsyncCallable[P, T],
+                           *args: P.args,
+                           **kwargs: P.kwargs
+                           ) -> T: ...
 
 When regular functions are called by `call` coroutine, result of function call
 is immediately available as result of `call` coroutine. If function call results
@@ -114,7 +126,7 @@ of `call` coroutine::
 `call_on_cancel` coroutine waits until its execution is cancelled (until
 asyncio.CancelledError is raised) and then executes provided callable with
 `call` coroutine. This behavior is most useful in combination with
-:ref:`hat.aio.Goup <hat-aio-Group>`'s `spawn` method::
+:ref:`hat.aio.Group <hat-aio-Group>`'s `spawn` method::
 
     f = asyncio.Future()
     group = Group()
@@ -122,9 +134,11 @@ asyncio.CancelledError is raised) and then executes provided callable with
     await group.async_close()
     assert f.result() == 123
 
-`call_on_done` coroutine accepts additional future which is awaited prior to
-application of `call` coroutine. Same as `call_on_cancel`, it is usually
-used with :ref:`hat.aio.Goup <hat-aio-Group>`'s `spawn` method::
+`call_on_done` coroutine accepts additional awaitable which is awaited prior
+to application of `call` coroutine. If this awaitable raises exception,
+callable is still called. If this awaitable is cancelled, callable is not
+called. Same as `call_on_cancel`, it is usually used with
+:ref:`hat.aio.Group <hat-aio-Group>`'s `spawn` method::
 
     f = asyncio.Future()
     group = Group()
@@ -138,22 +152,34 @@ used with :ref:`hat.aio.Goup <hat-aio-Group>`'s `spawn` method::
 `hat.aio.wait_for`
 ------------------
 
-Drop-in replacement for `asyncio.wait_for` that ensure propagation of
-`CancelledError`. If task is cancelled with objects's result available,
-instead of returning result, this implementation raises
-`CancelledWithResultError`::
+Drop-in replacement for `asyncio.wait_for` that ensures propagation of
+`asyncio.CancelledError`. If the calling task is cancelled after the object's
+result (or exception) becomes available, instead of returning result, this
+implementation raises `CancelledWithResultError`. If `timeout` is ``None``,
+waits until the object completes. On timeout, the object is cancelled and
+`asyncio.TimeoutError` is raised once its cancellation completes::
 
     class CancelledWithResultError(asyncio.CancelledError):
 
-        @property
-        def result(self) -> typing.Optional[typing.Any]: ...
+        def __init__(self,
+                     result: typing.Any | None,
+                     exception: BaseException | None): ...
 
         @property
-        def exception(self) -> typing.Optional[BaseException]: ...
+        def result(self) -> typing.Any | None: ...
 
-    async def wait_for(obj: typing.Awaitable,
-                       timeout: float
-                       ) -> typing.Any: ...
+        @property
+        def exception(self) -> BaseException | None: ...
+
+    async def wait_for(obj: Awaitable[T],
+                       timeout: float | None
+                       ) -> T: ...
+
+On Python 3.10, `CancelledWithResultError` is converted to
+`asyncio.CancelledError` when it propagates out of a task, so its result is
+available only inside the coroutine that awaits `wait_for`. On Python 3.11
+and 3.12, `asyncio.timeout` does not convert `CancelledWithResultError` to
+`TimeoutError`.
 
 
 .. _hat-aio-init_asyncio:
@@ -162,19 +188,25 @@ instead of returning result, this implementation raises
 `hat.aio.init_asyncio` and `hat.aio.run_asyncio`
 ------------------------------------------------
 
-Utility coroutines for initialization of asyncio and task execution::
+Utility functions for initialization of asyncio and task execution.
+`init_asyncio` is deprecated and has no effect::
 
-    def init_asyncio(policy: typing.Optional[asyncio.AbstractEventLoopPolicy] = None): ...
+    def init_asyncio(policy: typing.Any = None): ...
 
-    def run_asyncio(future: typing.Awaitable, *,
-                    handle_signals=True,
-                    create_loop=False
-                    ) -> typing.Any: ...
+    def run_asyncio(future: Awaitable[T], *,
+                    handle_signals: bool = True,
+                    loop: asyncio.AbstractEventLoop | None = None
+                    ) -> T: ...
+
+If `handle_signals` is ``True``, SIGINT and SIGTERM cancel the task running
+`future` (only once) instead of raising `KeyboardInterrupt`, and
+`run_asyncio` must be called from the main thread. If `loop` is ``None``, new
+event loop is created, set as thread's event loop, and closed and unset when
+`run_asyncio` returns.
 
 Example usage::
 
     def main():
-        init_asyncio()
         result = run_asyncio(async_main())
         assert result == 123
 
@@ -191,12 +223,12 @@ Example usage::
 `hat.aio.Queue`
 ---------------
 
-`hat.aio.Queue` provides drop-in replacement for
+`hat.aio.Queue` is based on
 `asyncio.Queue <https://docs.python.org/3/library/asyncio-queue.html>`_ with
-addition of `close` method. Once queue is closed, all future calls to `put`
-methods will result in raising of `QueueClosedError`. Once queue is closed and
-empty, all future calls to `get` methods will also result in raising of
-`QueueClosedError`.
+addition of `close` method (without `task_done` and `join`). Once queue is
+closed, all future calls to `put` methods will result in raising of
+`QueueClosedError`. Once queue is closed and empty, all future calls to `get`
+methods will also result in raising of `QueueClosedError`.
 
 ::
 
@@ -206,7 +238,7 @@ empty, all future calls to `get` methods will also result in raising of
 
     class QueueFullError(Exception): ...
 
-    class Queue:
+    class Queue(typing.Generic[T]):
 
         def __init__(self, maxsize: int = 0): ...
 
@@ -232,15 +264,17 @@ empty, all future calls to `get` methods will also result in raising of
 
         def close(self): ...
 
-        def get_nowait(self) -> typing.Any: ...
+        def get_nowait(self) -> T: ...
 
-        def put_nowait(self, item: typing.Any): ...
+        def put_nowait(self, item: T): ...
 
-        async def get(self) -> typing.Any: ...
+        async def get(self) -> T: ...
 
-        async def put(self, item: typing.Any): ...
+        async def put(self, item: T): ...
 
-        async def get_until_empty(self) -> typing.Any: ...
+        async def get_until_empty(self) -> T: ...
+
+        def get_nowait_until_empty(self) -> T: ...
 
 Example usage::
 
@@ -269,12 +303,14 @@ Example usage::
 
 `Group` provides mechanics for `safe` task execution and life-time control::
 
+    class GroupClosedError(Exception): ...
+
     class Group(Resource):
 
         def __init__(self,
                      log_exceptions: bool = True,
                      *,
-                     loop: typing.Optional[asyncio.AbstractEventLoop] = None): ...
+                     loop: asyncio.AbstractEventLoop | None = None): ...
 
         @property
         def is_open(self) -> bool: ...
@@ -290,25 +326,27 @@ Example usage::
         async def wait_closed(self): ...
 
         def create_subgroup(self,
-                            log_exceptions: typing.Optional[bool] = None
+                            log_exceptions: bool | None = None
                             ) -> 'Group': ...
 
         def wrap(self,
-                 future: asyncio.Future
-                 ) -> asyncio.Task: ...
+                 obj: Awaitable[T]
+                 ) -> asyncio.Future[T]: ...
 
         def spawn(self,
-                  fn: typing.Callable[..., typing.Awaitable],
-                  *args, **kwargs
-                  ) -> asyncio.Task: ...
+                  fn: Callable[P, Awaitable[T]],
+                  *args: P.args,
+                  **kwargs: P.kwargs
+                  ) -> asyncio.Future[T]: ...
 
         def close(self): ...
 
         async def async_close(self): ...
 
-        async def __aenter__(self): ...
-
-        async def __aexit__(self, *args): ...
+`wrap` and `spawn` return future resolved with task's result. Canceling
+returned future does not cancel the task - task can be canceled only by
+closing the group. Once group is closing, calling `wrap`, `spawn` or
+`create_subgroup` raises `GroupClosedError`.
 
 In most basic use-case, `Group`'s `spawn` method can be used as `safer`
 wrapper for `asyncio.ensure_future`::
@@ -331,7 +369,7 @@ wrapper for `asyncio.ensure_future`::
 `Group`'s `create_subgroup` method provides possibility of group hierarchies
 for easier control of complex task execution::
 
-    group = aio.Group()
+    group = Group()
     subgroup1 = group.create_subgroup()
     subgroup2 = group.create_subgroup()
 
@@ -379,11 +417,16 @@ Simple abstract base class providing abstraction of lifetime control based on
 
         async def async_close(self): ...
 
+        async def __aenter__(self): ...
+
+        async def __aexit__(self, *args): ...
+
 
 .. _hat-aio-executor:
+.. _hat-aio-create_executor:
 
-`hat.aio.Executor`
-------------------
+`hat.aio.Executor` and `hat.aio.create_executor`
+------------------------------------------------
 
 This class provides simple wrapper for creation of executor instances and
 invocation of `asyncio.loop.run_in_executor` coroutine::
@@ -391,14 +434,21 @@ invocation of `asyncio.loop.run_in_executor` coroutine::
     class Executor(Resource):
 
         def __init__(self,
-                 *args: typing.Any,
-                 executor_cls: typing.Type = concurrent.futures.ThreadPoolExecutor,  # NOQA
-                 log_exceptions: bool = True): ...
+                     *args,
+                     executor_cls: type[concurrent.futures.Executor] = concurrent.futures.ThreadPoolExecutor,  # NOQA
+                     log_exceptions: bool = True,
+                     wait_futures: bool = True): ...
 
         def spawn(self,
-              fn: typing.Callable,
-              *args, **kwargs
-              ) -> asyncio.Task: ...
+                  fn: Callable[P, T],
+                  *args: P.args,
+                  **kwargs: P.kwargs
+                  ) -> asyncio.Future[T]: ...
+
+If `wait_futures` is ``True``, executor will be closed once all running
+functions finish (their results are still delivered). Otherwise, executor is
+closed immediately and running functions continue their execution in
+background.
 
 Example usage::
 
@@ -407,6 +457,28 @@ Example usage::
     tid1 = await executor1.spawn(threading.get_ident)
     tid2 = await executor2.spawn(threading.get_ident)
     assert tid1 != tid2
+
+`create_executor` creates executor without lifetime control (wrapped executor
+is never shut down) and returns executor callback::
+
+    class ExecutorCb(typing.Protocol):
+
+        def __call__(self,
+                     fn: Callable[P, T],
+                     /,
+                     *args: P.args,
+                     **kwargs: P.kwargs
+                     ) -> Awaitable[T]: ...
+
+    def create_executor(*args,
+                        executor_cls: type[concurrent.futures.Executor] = concurrent.futures.ThreadPoolExecutor  # NOQA
+                        ) -> ExecutorCb: ...
+
+Example usage::
+
+    executor = create_executor()
+    result = await executor(sum, [1, 2, 3])
+    assert result == 6
 
 
 API

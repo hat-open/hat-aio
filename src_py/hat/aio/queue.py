@@ -70,7 +70,7 @@ class Queue(typing.Generic[T]):
 
     def __str__(self):
         return (f'<{type(self).__name__}'
-                f' _closed={self._closed} '
+                f' _closed={self._closed}'
                 f' _queue={list(self._queue)}>')
 
     def __len__(self):
@@ -116,9 +116,13 @@ class Queue(typing.Generic[T]):
 
         Raises:
             QueueEmptyError
+            QueueClosedError
 
         """
         if self.empty():
+            if self._closed:
+                raise QueueClosedError()
+
             raise QueueEmptyError()
 
         item = self._queue.popleft()
@@ -132,6 +136,7 @@ class Queue(typing.Generic[T]):
 
         Raises:
             QueueFullError
+            QueueClosedError
 
         """
         if self._closed:
@@ -152,13 +157,12 @@ class Queue(typing.Generic[T]):
             QueueClosedError
 
         """
-        loop = asyncio.get_running_loop()
-
         while self.empty():
             if self._closed:
                 self._wakeup_all(self._getters)
                 raise QueueClosedError()
 
+            loop = asyncio.get_running_loop()
             getter = loop.create_future()
             self._getters.append(getter)
 
@@ -189,9 +193,8 @@ class Queue(typing.Generic[T]):
             QueueClosedError
 
         """
-        loop = asyncio.get_running_loop()
-
         while not self._closed and self.full():
+            loop = asyncio.get_running_loop()
             putter = loop.create_future()
             self._putters.append(putter)
 
@@ -209,7 +212,7 @@ class Queue(typing.Generic[T]):
 
                 raise
 
-        return self.put_nowait(item)
+        self.put_nowait(item)
 
     async def get_until_empty(self) -> T:
         """Empty the queue and return the last item.
@@ -233,6 +236,7 @@ class Queue(typing.Generic[T]):
 
         Raises:
             QueueEmptyError
+            QueueClosedError
 
         """
         item = self.get_nowait()

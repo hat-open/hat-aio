@@ -1,8 +1,10 @@
 """Async utility functions"""
 
 from hat.aio.executor import (Executor,
+                              ExecutorCb,
                               create_executor)
 from hat.aio.group import (Resource,
+                           GroupClosedError,
                            Group)
 from hat.aio.misc import (first,
                           uncancellable,
@@ -21,8 +23,10 @@ from hat.aio.wait import (CancelledWithResultError,
 
 
 __all__ = ['Executor',
+           'ExecutorCb',
            'create_executor',
            'Resource',
+           'GroupClosedError',
            'Group',
            'first',
            'uncancellable',

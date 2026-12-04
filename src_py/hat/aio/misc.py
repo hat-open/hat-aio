@@ -9,16 +9,17 @@ import warnings
 
 
 T = typing.TypeVar('T')
+P = typing.ParamSpec('P')
 
 
 async def first(xs: AsyncIterable[T],
-                fn: Callable[[T], typing.Any] = lambda _: True,
+                fn: Callable[[T], object] = lambda _: True,
                 default: T | None = None
                 ) -> T | None:
     """Return the first element from async iterable that satisfies
     predicate `fn`, or `default` if no such element exists.
 
-    Result of predicate `fn` can be of any type. Predicate is satisfied if it's
+    Result of predicate `fn` can be of any type. Predicate is satisfied if its
     return value is truthy.
 
     Args:
@@ -49,16 +50,15 @@ async def first(xs: AsyncIterable[T],
 async def uncancellable(obj: Awaitable[T],
                         raise_cancel: bool = True
                         ) -> T:
-    """Uncancellable execution of a awaitable object.
+    """Uncancellable execution of an awaitable object.
 
-    Object is scheduled as task, shielded and its execution cannot be
-    interrupted.
+    Object is scheduled as task and its execution cannot be interrupted.
 
-    If `raise_cancel` is `True` and the object gets canceled,
-    `asyncio.CancelledError` is reraised after the Future finishes.
+    If `raise_cancel` is `True` and this coroutine gets canceled,
+    `asyncio.CancelledError` is reraised after the object finishes.
 
     Warning:
-        If `raise_cancel` is `False`, this method suppresses
+        If `raise_cancel` is `False`, this coroutine suppresses
         `asyncio.CancelledError` and stops its propagation. Use with
         caution.
 
@@ -70,47 +70,35 @@ async def uncancellable(obj: Awaitable[T],
         object execution result
 
     """
-    exception = None
     loop = asyncio.get_running_loop()
+    task = asyncio.ensure_future(obj, loop=loop)
 
-    if asyncio.iscoroutine(obj):
-        task = loop.create_task(obj)
-
-    else:
-        task = asyncio.ensure_future(obj, loop=loop)
+    exc = None
 
     while not task.done():
         try:
-            await asyncio.shield(task)
+            await asyncio.wait([task])
 
         except asyncio.CancelledError as e:
-            if raise_cancel:
-                exception = e
+            exc = e
 
-        except Exception:
-            pass
+    if exc and raise_cancel:
+        if not task.cancelled() and task.exception():
+            raise exc from task.exception()
 
-    if exception:
-        raise exception
+        raise exc
 
     return task.result()
 
 
-# TODO: AsyncCallable rewrite needed
-class _AsyncCallableType(type(typing.Callable), _root=True):  # type: ignore
-
-    def __getitem__(self, params):
-        if len(params) == 2:
-            params = params[0], params[1] | Awaitable[params[1]]
-
-        return super().__getitem__(params)
-
-
-AsyncCallable: typing.TypeAlias = _AsyncCallableType(Callable, 2)  # type: ignore  # NOQA
+AsyncCallable: typing.TypeAlias = Callable[P, T | Awaitable[T]]
 """Async callable"""
 
 
-async def call(fn: AsyncCallable[..., T], *args, **kwargs) -> T:
+async def call(fn: AsyncCallable[P, T],
+               *args: P.args,
+               **kwargs: P.kwargs
+               ) -> T:
     """Call a function or a coroutine (or other callable object).
 
     Call the `fn` with `args` and `kwargs`. If result of this call is
@@ -125,7 +113,7 @@ async def call(fn: AsyncCallable[..., T], *args, **kwargs) -> T:
     Returns:
         awaited result or result
 
-    Example:
+    Example::
 
         def f1(x):
             return x
@@ -151,11 +139,18 @@ async def call(fn: AsyncCallable[..., T], *args, **kwargs) -> T:
     return result
 
 
-async def call_on_cancel(fn: AsyncCallable[..., T], *args, **kwargs) -> T:
+async def call_on_cancel(fn: AsyncCallable[P, T],
+                         *args: P.args,
+                         **kwargs: P.kwargs
+                         ) -> T:
     """Call a function or a coroutine when canceled.
 
     When canceled, `fn` is called with `args` and `kwargs` by using
     `call` coroutine.
+
+    Warning:
+        This coroutine suppresses `asyncio.CancelledError` and stops its
+        propagation. Use with caution.
 
     Args:
         fn: function or coroutine
@@ -178,12 +173,13 @@ async def call_on_cancel(fn: AsyncCallable[..., T], *args, **kwargs) -> T:
     with contextlib.suppress(asyncio.CancelledError):
         await asyncio.get_running_loop().create_future()
 
-    return await call(fn, *args, *kwargs)
+    return await call(fn, *args, **kwargs)
 
 
 async def call_on_done(f: Awaitable,
-                       fn: AsyncCallable[..., T],
-                       *args, **kwargs
+                       fn: AsyncCallable[P, T],
+                       *args: P.args,
+                       **kwargs: P.kwargs
                        ) -> T:
     """Call a function or a coroutine when awaitable is done.
 
@@ -195,8 +191,11 @@ async def call_on_done(f: Awaitable,
 
     If this coroutine is canceled after `f` is done, `fn` call is canceled.
 
+    If `f` is canceled, `fn` is not called and `asyncio.CancelledError` is
+    raised.
+
     Args:
-        f: awaitable future
+        f: awaitable object
         fn: function or coroutine
         args: additional function arguments
         kwargs: additional function keyword arguments
@@ -218,10 +217,10 @@ async def call_on_done(f: Awaitable,
     with contextlib.suppress(Exception):
         await f
 
-    return await call(fn, *args, *kwargs)
+    return await call(fn, *args, **kwargs)
 
 
-def init_asyncio(policy: asyncio.AbstractEventLoopPolicy | None = None):
+def init_asyncio(policy: typing.Any = None):
     """DEPRECATED Initialize asyncio."""
 
     warnings.warn("use run_asyncio loop argument", DeprecationWarning,
@@ -236,14 +235,17 @@ def run_asyncio(future: Awaitable[T], *,
 
     If `handle_signals` is ``True``, SIGINT and SIGTERM handlers are
     temporarily overridden. Instead of raising ``KeyboardInterrupt`` on every
-    signal reception, Future is canceled only once. Additional signals are
-    ignored. On Windows, SIGBREAK (CTRL_BREAK_EVENT) handler is also
-    overridden.
+    signal reception, task running `future` is canceled only once. Additional
+    signals are ignored. On Windows, SIGBREAK (CTRL_BREAK_EVENT) handler is
+    also overridden. Signal handlers can only be set in the main thread, so
+    in other threads `handle_signals` must be ``False``, otherwise
+    `ValueError` is raised.
 
     If `loop` is set to ``None``, new event loop is created and set
-    as thread's default event loop. Newly created loop is closed when this
-    coroutine returns. Running tasks or async generators, other than provided
-    `future`, are not canceled prior to loop closing.
+    as thread's default event loop. When this function returns, newly created
+    loop is closed and unset as thread's default event loop. Running tasks or
+    async generators, other than provided `future`, are not canceled prior to
+    loop closing.
 
     On Windows, asyncio loop gets periodically woken up (every 0.5 seconds).
 
@@ -267,12 +269,7 @@ def run_asyncio(future: Awaitable[T], *,
     """
     close_loop = loop is None
     if loop is None:
-        if sys.platform == 'win32':
-            loop = asyncio.ProactorEventLoop()
-
-        else:
-            loop = asyncio.SelectorEventLoop()
-
+        loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
 
     task = asyncio.ensure_future(future, loop=loop)
@@ -283,37 +280,42 @@ def run_asyncio(future: Awaitable[T], *,
             try:
                 while not task.done():
                     await asyncio.wait([task], timeout=0.5)
+
             except asyncio.CancelledError:
                 task.cancel()
+
             return await task
 
         task = asyncio.ensure_future(task_wrapper(task), loop=loop)
 
-    if not handle_signals:
-        return loop.run_until_complete(task)
-
     canceled = False
-    signalnums = [signal.SIGINT, signal.SIGTERM]
-    if sys.platform == 'win32':
-        signalnums += [signal.SIGBREAK]
 
     def signal_handler(*args):
         nonlocal canceled
         if canceled:
             return
+
         loop.call_soon_threadsafe(task.cancel)
         canceled = True
 
-    handlers = {signalnum: signal.getsignal(signalnum) or signal.SIG_DFL
-                for signalnum in signalnums}
-    for signalnum in signalnums:
-        signal.signal(signalnum, signal_handler)
+    handlers = {}
+    signalnums = [signal.SIGINT, signal.SIGTERM]
+    if sys.platform == 'win32':
+        signalnums += [signal.SIGBREAK]
 
     try:
+        if handle_signals:
+            for signalnum in signalnums:
+                handler = signal.getsignal(signalnum) or signal.SIG_DFL
+                signal.signal(signalnum, signal_handler)
+                handlers[signalnum] = handler
+
         return loop.run_until_complete(task)
 
     finally:
         for signalnum, handler in handlers.items():
             signal.signal(signalnum, handler)
+
         if close_loop:
             loop.close()
+            asyncio.set_event_loop(None)
